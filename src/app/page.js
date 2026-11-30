@@ -21,6 +21,42 @@ const NIAGIZE_TIERS = [
   { id: "mizigo_mikubwa", label: "📦 Mizigo Mikubwa ya Biashara (Jumla / Carton)", fee: 100000 },
 ];
 
+const CHECKOUT_PAYMENT_OPTIONS = [
+  {
+    id: "full",
+    label: "💳 Malipo Kamili (Sasa)",
+    shortLabel: "Malipo Kamili",
+    desc: "Lipia jumla yote kupitia Lipa Namba au NBC sasa hivi.",
+  },
+  {
+    id: "installment",
+    label: "🗓️ Kidogo Kidogo (Awamu)",
+    shortLabel: "Kidogo Kidogo",
+    desc: "Lipa sehemu ya awali sasa, kisha malizia kidogo kidogo / mzigo ukifika.",
+  },
+  {
+    id: "on_delivery",
+    label: "📦 Baada ya Mzigo Kufika",
+    shortLabel: "Mzigo Ukifika",
+    desc: "Unalipa ukishapokea mzigo wako (kwa bidhaa zinazoruhusu Pay on Delivery).",
+  },
+];
+
+const NIAGIZE_PAYMENT_OPTIONS = [
+  {
+    id: "cash",
+    label: "💵 Cash (Malipo Sasa)",
+    shortLabel: "Cash",
+    desc: "Kulipa kwa cash / Lipa Namba / NBC kuanza mchakato mara moja.",
+  },
+  {
+    id: "on_delivery",
+    label: "📦 Mzigo Ukifika",
+    shortLabel: "Mzigo Ukifika",
+    desc: "Kulipa mzigo ukishafika (utathibitisha masharti na mwakilishi wetu WhatsApp).",
+  },
+];
+
 function getProductCommissionRate(item) {
   const raw = item.commission;
   if (raw === null || raw === undefined || raw === "") {
@@ -308,7 +344,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "Malipo yanafanyikaje?",
-    a: `Unaweza kulipa kwa njia mbili: (1) Pay on Delivery - unalipa CASH baada ya mzigo kufika kwako, au (2) Kidogo kidogo - unaweza kutuma malipo ya awali (deposit) kupitia Lipa Namba/NBC, kisha ulipe salio mzigo ukifika. Wasiliana nasi WhatsApp ${SERVICE_CENTER_NUMBER} kupanga utaratibu unaokufaa.`,
+    a: `Unaweza kulipa kwa njia tatu kwenye oda: (1) Malipo Kamili sasa, (2) Kidogo kidogo (awamu), au (3) Baada ya mzigo kufika. Kwenye Niagize Kitu unachagua Cash au Mzigo Ukifika kupitia Lipa Namba/NBC au WhatsApp ${SERVICE_CENTER_NUMBER}.`,
   },
   {
     q: "Mzigo wangu utasafirishwaje?",
@@ -406,6 +442,234 @@ function getOrderJourney(order, products) {
     toLabel: order.region || "Mkoani",
     isCancelled: order.status === "cancelled",
   };
+}
+
+function ReceiptPrinterPreview({ receipt, onDownload, whatsappUrl }) {
+  const [visibleLines, setVisibleLines] = useState(0);
+
+  const isNiagize = receipt?.type === "niagize";
+  const totalAmount = isNiagize ? Number(receipt?.serviceFee || 0) : Number(receipt?.total || 0);
+  const itemsCount = isNiagize
+    ? Number(receipt?.qty || 1)
+    : (receipt?.items || []).reduce((sum, it) => sum + (Number(it.qty) || 1), 0);
+
+  const lines = (() => {
+    if (!receipt) return [];
+    if (isNiagize) {
+      return [
+        "====================================",
+        "    ISHI KIDIJITALI — NIAGIZE SLIP   ",
+        "     Sourcing & Logistics Desk      ",
+        "====================================",
+        `Aina   : ${receipt.tierLabel || "Agizo Maalum"}`,
+        `Bidhaa : ${receipt.itemName || "-"}`,
+        `Kutoka : ${receipt.origin || "-"}`,
+        `Usafiri: ${receipt.shippingMode || "-"}`,
+        `Malipo : ${receipt.paymentLabel || "Cash"}`,
+        `Idadi  : ${receipt.qty || 1}`,
+        `Mkoa   : ${receipt.mkoa || "-"}`,
+        `Simu   : ${receipt.phone || "-"}`,
+        ...(receipt.details ? [`Maelezo: ${receipt.details}`] : []),
+        "------------------------------------",
+        `SVC FEE: ${fmtTZS(receipt.serviceFee || 0)}`,
+        "====================================",
+        "  Bei ya bidhaa/nauli itathibitishwa ",
+      ];
+    }
+
+    return [
+      "====================================",
+      "        ISHI KIDIJITALI (POS)       ",
+      "     Lifestyle & Sourcing Service   ",
+      "====================================",
+      `Oda #: ${receipt.id || "MPYA"}`,
+      `Mteja: ${receipt.customerName || "Mteja"}`,
+      `Simu : ${receipt.customerPhone || "-"}`,
+      `Eneo : ${receipt.customerMkoa || ""}${receipt.customerAddress ? ", " + receipt.customerAddress : ""}`,
+      `Malipo: ${receipt.paymentLabel || "Malipo Kamili"}`,
+      "------------------------------------",
+      ...(receipt.items || []).map(
+        (it) =>
+          `${it.qty || 1}x ${it.name} -> ${fmtTZS((Number(it.price) || 0) * (it.qty || 1))}`
+      ),
+      "------------------------------------",
+      `Bidhaa  : ${fmtTZS(receipt.subtotal)}`,
+      `Usafiri : ${fmtTZS(receipt.shippingFee)}`,
+      `JUMLA   : ${fmtTZS(receipt.total)}`,
+      "====================================",
+      "   Asante kwa kuchagua Ishi Kidijitali",
+    ];
+  })();
+
+  useEffect(() => {
+    if (!receipt) return;
+    setVisibleLines(1);
+    const interval = setInterval(() => {
+      setVisibleLines((prev) => {
+        if (prev >= lines.length) {
+          clearInterval(interval);
+          return prev;
+        }
+        return prev + 1;
+      });
+    }, 150);
+
+    return () => clearInterval(interval);
+  }, [receipt, lines.length]);
+
+  if (!receipt) return null;
+
+  const isPrinting = visibleLines < lines.length;
+  const progressPercent = Math.min(100, Math.round((visibleLines / Math.max(1, lines.length)) * 100));
+
+  return (
+    <div className="w-full max-w-[295px] mx-auto mb-4 text-left select-none">
+      {/* Kadi ya juu kama POS Printer Pop-up */}
+      <div className="relative z-20 bg-gradient-to-r from-[#5B3DF5] via-[#6D4AFF] to-[#4628D8] text-white rounded-2xl p-3.5 shadow-xl border border-white/15">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-extrabold tracking-tight">
+              {isNiagize ? "Niagize slip sent" : "Order / Sale complete"}
+            </p>
+            <p className="text-[10px] text-white/80 mt-0.5">
+              {itemsCount} {itemsCount === 1 ? "item" : "items"} • {receipt.paymentShortLabel || receipt.paymentLabel || "POS"}
+            </p>
+          </div>
+          <div className="text-right">
+            <span className="text-xs sm:text-sm font-black tracking-tight block">
+              {fmtTZS(totalAmount)}
+            </span>
+          </div>
+        </div>
+
+        <div className="mt-3 pt-2.5 border-t border-white/15 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`inline-block w-3.5 h-3.5 rounded-full border-2 border-white shrink-0 ${
+                isPrinting ? "border-t-transparent animate-spin" : "bg-emerald-400 border-emerald-200"
+              }`}
+            />
+            <span className="text-[11px] font-semibold truncate">
+              {isPrinting ? "Printing the receipt..." : "Receipt printed"}
+            </span>
+          </div>
+
+          {isPrinting ? (
+            <button
+              type="button"
+              onClick={() => setVisibleLines(lines.length)}
+              className="text-[10px] font-bold bg-white/15 hover:bg-white/25 px-2 py-0.5 rounded-md transition-colors shrink-0"
+            >
+              Haraka ({progressPercent}%)
+            </button>
+          ) : (
+            <span className="text-[10px] font-extrabold bg-emerald-400/20 text-emerald-200 px-2 py-0.5 rounded-md shrink-0">
+              TAYARI
+            </span>
+          )}
+        </div>
+
+        {/* Slot / mdomo wa printer unaotoa karatasi chini */}
+        <div className="mt-3 h-2.5 w-full rounded-full bg-[#190F4A] shadow-inner border border-white/10" />
+      </div>
+
+      {/* Karatasi ya risiti inayoshuka kutoka ndani ya slot */}
+      <div className="relative z-10 mx-2.5 -mt-1.5 bg-[#FAF8F2] shadow-2xl overflow-hidden pos-paper-unroll">
+        <div
+          className="px-3.5 pt-3 pb-2 font-mono text-[10px] leading-relaxed text-[#12182B] whitespace-pre-wrap break-words"
+          style={{
+            backgroundImage:
+              "linear-gradient(to bottom, rgba(255,255,255,0.85), rgba(244,240,230,0.98))",
+          }}
+        >
+          {lines.slice(0, visibleLines).join("\n")}
+          {isPrinting && (
+            <span className="inline-block w-1.5 h-3 bg-[#12182B] ml-0.5 align-middle animate-pulse" />
+          )}
+        </div>
+
+        {/* Mstari wa print head unaovuta karatasi */}
+        {isPrinting && (
+          <div className="h-[2px] w-full bg-[#6D4AFF] shadow-[0_0_8px_#6D4AFF]" />
+        )}
+
+        {/* Barcode ya chini ya risiti */}
+        {!isPrinting && (
+          <div className="px-4 pt-2 pb-2.5 flex flex-col items-center border-t border-dashed border-gray-300">
+            <div className="w-full h-6 bg-[repeating-linear-gradient(90deg,#12182B_0px,#12182B_2px,transparent_2px,transparent_4px,#12182B_4px,#12182B_5px,transparent_5px,transparent_8px,#12182B_8px,#12182B_11px,transparent_11px,transparent_13px)] opacity-85" />
+            <span className="text-[8px] font-mono tracking-[0.25em] text-gray-500 mt-1">
+              ISHI-KIDIJITALI-EFD
+            </span>
+          </div>
+        )}
+
+        {/* Kingo za msumeno wa karatasi iliyokatwa chini */}
+        <div
+          className="w-full h-2.5 bg-[#F7F3EA]"
+          style={{
+            backgroundImage:
+              "linear-gradient(135deg, #FAF8F2 50%, transparent 50%), linear-gradient(225deg, #FAF8F2 50%, transparent 50%)",
+            backgroundPosition: "bottom left, bottom left",
+            backgroundSize: "10px 10px",
+            backgroundRepeat: "repeat-x",
+          }}
+        />
+      </div>
+
+      {!isPrinting && (
+        <div className="mt-3 space-y-2 receipt-pop">
+          {onDownload && (
+            <button
+              type="button"
+              onClick={() => onDownload(receipt)}
+              className="w-full bg-[#E8A93B] hover:bg-[#d4962d] text-[#12182B] text-xs font-bold px-6 py-3 rounded-xl transition-all flex items-center justify-center gap-2 shadow"
+            >
+              📥 Pakua Risiti
+            </button>
+          )}
+          {whatsappUrl && (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="w-full bg-[#25D366] hover:bg-[#1ea952] text-white text-xs font-bold px-6 py-2.5 rounded-xl transition-all flex items-center justify-center gap-2 shadow"
+            >
+              💬 Fungua WhatsApp
+            </a>
+          )}
+        </div>
+      )}
+
+      <style jsx>{`
+        @keyframes posPaperUnroll {
+          from {
+            max-height: 18px;
+            opacity: 0.65;
+          }
+          to {
+            max-height: 700px;
+            opacity: 1;
+          }
+        }
+        .pos-paper-unroll {
+          animation: posPaperUnroll 1.8s ease-out forwards;
+        }
+        @keyframes receiptPop {
+          from {
+            opacity: 0;
+            transform: translateY(6px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+        .receipt-pop {
+          animation: receiptPop 0.35s ease-out;
+        }
+      `}</style>
+    </div>
+  );
 }
 
 function ProductCard({ product, reviews = [], onShare, onOpenModal }) {
@@ -626,14 +890,17 @@ export default function Home() {
   const [customItemDetails, setCustomItemDetails] = useState("");
   const [customItemOrigin, setCustomItemOrigin] = useState("China / Nje ya Nchi");
   const [customItemShippingMode, setCustomItemShippingMode] = useState("Ndege / Express (Haraka)");
+  const [customItemPaymentMode, setCustomItemPaymentMode] = useState("cash");
   const [customItemQty, setCustomItemQty] = useState(1);
   const [customItemMkoa, setCustomItemMkoa] = useState("Dar es Salaam");
   const [customItemPhone, setCustomItemPhone] = useState("");
+  const [customOrderSubmittedSlip, setCustomOrderSubmittedSlip] = useState(null);
 
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [customerMkoa, setCustomerMkoa] = useState("Dar es Salaam");
   const [customerAddress, setCustomerAddress] = useState("");
+  const [checkoutPaymentMode, setCheckoutPaymentMode] = useState("full");
 
   const [selectedSize, setSelectedSize] = useState("");
   const [selectedColor, setSelectedColor] = useState("");
@@ -908,32 +1175,52 @@ export default function Home() {
     }
   }
 
+  function openCustomOrderModal() {
+    setCustomOrderSubmittedSlip(null);
+    setShowCustomOrderModal(true);
+  }
+
+  function closeCustomOrderModal() {
+    setShowCustomOrderModal(false);
+    setCustomOrderSubmittedSlip(null);
+  }
+
   async function handleCustomOrderSubmit(e) {
     e.preventDefault();
     const qtyNum = Math.max(1, Number(customItemQty) || 1);
     const selectedTierObj = NIAGIZE_TIERS.find((t) => t.id === customItemTier) || NIAGIZE_TIERS[0];
+    const selectedPaymentObj =
+      NIAGIZE_PAYMENT_OPTIONS.find((p) => p.id === customItemPaymentMode) || NIAGIZE_PAYMENT_OPTIONS[0];
     const info = refreshDistributorInfo();
 
+    let insertedReq = null;
     if (supabase) {
       try {
-        await supabase.from("custom_requests").insert([
-          {
-            customer_name: customItemName || "Mteja Niagize",
-            customer_phone: customItemPhone,
-            region: customItemMkoa,
-            sourcing_type: customItemOrigin || "Agizo Maalum",
-            tier_id: selectedTierObj.id,
-            tier_label: selectedTierObj.label,
-            item_name: customItemName,
-            origin: customItemOrigin,
-            shipping_mode: customItemShippingMode,
-            qty: qtyNum,
-            details: customItemDetails || null,
-            product_details: customItemDetails || customItemName || "Agizo maalum la Niagize",
-            service_fee: Number(selectedTierObj.fee) || 0,
-            status: "pending",
-          },
-        ]);
+        const { data } = await supabase
+          .from("custom_requests")
+          .insert([
+            {
+              customer_name: customItemName || "Mteja Niagize",
+              customer_phone: customItemPhone,
+              region: customItemMkoa,
+              sourcing_type: customItemOrigin || "Agizo Maalum",
+              tier_id: selectedTierObj.id,
+              tier_label: selectedTierObj.label,
+              item_name: customItemName,
+              origin: customItemOrigin,
+              shipping_mode: customItemShippingMode,
+              payment_mode: selectedPaymentObj.id,
+              payment_label: selectedPaymentObj.shortLabel,
+              qty: qtyNum,
+              details: customItemDetails || null,
+              product_details: customItemDetails || customItemName || "Agizo maalum la Niagize",
+              service_fee: Number(selectedTierObj.fee) || 0,
+              status: "pending",
+            },
+          ])
+          .select()
+          .single();
+        insertedReq = data;
       } catch (err) {
         console.error("Custom request save error:", err);
       }
@@ -944,6 +1231,7 @@ export default function Home() {
     msg += `📦 *Bidhaa / Kifaa:* ${customItemName}\n`;
     msg += `🌍 *Inapotoka:* ${customItemOrigin}\n`;
     msg += `🚢 *Njia ya Usafiri:* ${customItemShippingMode}\n`;
+    msg += `💳 *Utaratibu wa Malipo:* ${selectedPaymentObj.label}\n`;
     msg += `🔢 *Idadi (Qty):* ${qtyNum}\n`;
     if (customItemDetails) msg += `📝 *Maelezo / Watt / Volt / Size / Link:* ${customItemDetails}\n`;
     msg += `🛠️ *Ada ya Huduma (Service Fee):* ${fmtTZS(selectedTierObj.fee)}\n`;
@@ -954,8 +1242,42 @@ export default function Home() {
     }
     msg += "\nTafadhali nithibitishie bei ya bidhaa, usafiri, na utaratibu wa kuanza kuagiza.";
 
-    window.open(`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(msg)}`, "_blank", "noopener,noreferrer");
-    setShowCustomOrderModal(false);
+    const waUrl = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, "_blank", "noopener,noreferrer");
+
+    setCustomOrderSubmittedSlip({
+      type: "niagize",
+      id: insertedReq?.id || null,
+      date: insertedReq?.created_at || new Date().toISOString(),
+      tierLabel: selectedTierObj.label,
+      itemName: customItemName,
+      origin: customItemOrigin,
+      shippingMode: customItemShippingMode,
+      paymentMode: selectedPaymentObj.id,
+      paymentLabel: selectedPaymentObj.label,
+      paymentShortLabel: selectedPaymentObj.shortLabel,
+      qty: qtyNum,
+      mkoa: customItemMkoa,
+      phone: customItemPhone,
+      details: customItemDetails || "",
+      serviceFee: Number(selectedTierObj.fee) || 0,
+      customerName: customItemName || "Mteja Niagize",
+      customerPhone: customItemPhone,
+      customerMkoa: customItemMkoa,
+      customerAddress: `${customItemShippingMode} (${selectedPaymentObj.shortLabel})`,
+      items: [
+        {
+          name: `${customItemName} (${selectedTierObj.label})`,
+          qty: qtyNum,
+          price: Number(selectedTierObj.fee) || 0,
+        },
+      ],
+      subtotal: Number(selectedTierObj.fee) || 0,
+      shippingFee: 0,
+      total: Number(selectedTierObj.fee) || 0,
+      whatsappUrl: waUrl,
+    });
+
     setCustomItemName("");
     setCustomItemDetails("");
     setCustomItemQty(1);
@@ -1115,6 +1437,8 @@ export default function Home() {
     setCheckoutStatus("submitting");
     const info = refreshDistributorInfo();
     const refCode = info.code;
+    const selectedPaymentObj =
+      CHECKOUT_PAYMENT_OPTIONS.find((p) => p.id === checkoutPaymentMode) || CHECKOUT_PAYMENT_OPTIONS[0];
 
     let subtotal = 0;
     let totalCommission = 0;
@@ -1162,6 +1486,8 @@ export default function Home() {
               subtotal: subtotal,
               shipping_fee: shippingFee,
               total: total,
+              payment_mode: selectedPaymentObj.id,
+              payment_label: selectedPaymentObj.shortLabel,
               ref_code: refCode || null,
               commission_total: refCode ? Math.round(totalCommission) : 0,
               status: "pending",
@@ -1182,12 +1508,16 @@ export default function Home() {
     }
 
     setLastOrder({
+      type: "order",
       id: insertedOrder?.id || null,
       date: insertedOrder?.created_at || new Date().toISOString(),
       customerName,
       customerPhone,
       customerMkoa,
       customerAddress,
+      paymentMode: selectedPaymentObj.id,
+      paymentLabel: selectedPaymentObj.label,
+      paymentShortLabel: selectedPaymentObj.shortLabel,
       items: cart.map((item) => ({
         name: item.name,
         qty: item.qty || 1,
@@ -1207,6 +1537,7 @@ export default function Home() {
     message += `📞 *Simu:* ${customerPhone || "Haijawekwa"}\n`;
     message += `📍 *Mkoa:* ${customerMkoa}\n`;
     message += `🏠 *Eneo/Mtaa:* ${customerAddress || "Haikutajwa"}\n`;
+    message += `💳 *Utaratibu wa Malipo:* ${selectedPaymentObj.label}\n`;
     if (refCode) {
       message += `🔗 *Msambazaji:* ${info.accountName || refCode} (${refCode})\n`;
     }
@@ -1336,7 +1667,7 @@ export default function Home() {
           <nav className="hidden md:flex items-center gap-6 text-xs font-semibold text-white/80">
             <Link href="#duka" className="hover:text-white transition-colors">Duka</Link>
             <a href="#kuhusu" className="hover:text-white transition-colors">Kuhusu Sisi</a>
-            <button onClick={() => setShowCustomOrderModal(true)} className="hover:text-[#E8A93B] transition-colors">Niagize Kitu 🛍️</button>
+            <button onClick={openCustomOrderModal} className="hover:text-[#E8A93B] transition-colors">Niagize Kitu 🛍️</button>
             <button onClick={() => setShowTrackingModal(true)} className="hover:text-white transition-colors">Fuatilia Mzigo 📦</button>
             <a href="#uwekezaji" className="hover:text-white transition-colors">Wekeza / Lipa Namba 💰</a>
             <a href="#maswali" className="hover:text-white transition-colors">Maswali 💬</a>
@@ -1363,7 +1694,7 @@ export default function Home() {
             <a href="#duka" onClick={() => setShowMobileMenu(false)} className="py-1">Duka</a>
             <a href="#kuhusu" onClick={() => setShowMobileMenu(false)} className="py-1">Kuhusu Sisi</a>
             <button
-              onClick={() => { setShowCustomOrderModal(true); setShowMobileMenu(false); }}
+              onClick={() => { openCustomOrderModal(); setShowMobileMenu(false); }}
               className="py-1 text-left text-[#E8A93B]"
             >
               Niagize Kitu 🛍️
@@ -1399,7 +1730,7 @@ export default function Home() {
             <div className="flex flex-wrap gap-3">
               <button
                 type="button"
-                onClick={() => setShowCustomOrderModal(true)}
+                onClick={openCustomOrderModal}
                 className="bg-[#E8A93B] hover:bg-[#d4962d] text-[#12182B] px-5 py-3 rounded-xl font-bold text-xs transition-colors shadow-lg"
               >
                 Niagize Kitu
@@ -1741,142 +2072,203 @@ export default function Home() {
               <h3 className="text-base font-bold text-[#12182B]">🛍️ Niagize Kitu Chochote</h3>
               <button
                 type="button"
-                onClick={() => setShowCustomOrderModal(false)}
+                onClick={closeCustomOrderModal}
                 aria-label="Funga dirisha la Niagize"
                 className="w-8 h-8 rounded-full bg-gray-100 hover:bg-red-100 text-[#12182B] hover:text-red-600 font-extrabold text-sm flex items-center justify-center transition-colors"
               >
                 ✕
               </button>
             </div>
-            <p className="text-xs text-gray-500 mb-4">Chagua aina ya bidhaa/kifaa uone ada ya huduma (service fee), kisha tuma maelezo WhatsApp.</p>
 
-            <form onSubmit={handleCustomOrderSubmit} className="space-y-3">
-              <div>
-                <label className="text-[11px] font-bold block mb-1">Chagua Aina ya Bidhaa / Kifaa:</label>
-                <select
-                  value={customItemTier}
-                  onChange={(e) => setCustomItemTier(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
-                >
-                  {NIAGIZE_TIERS.map((tier) => (
-                    <option key={tier.id} value={tier.id}>
-                      {tier.label} — {fmtTZS(tier.fee)}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {customOrderSubmittedSlip ? (
+              <div className="flex flex-col items-center text-center py-4 px-2">
+                <div className="w-12 h-12 rounded-full bg-green-100 flex items-center justify-center mb-2">
+                  <span className="text-2xl">✅</span>
+                </div>
+                <h4 className="text-sm font-bold text-[#12182B] mb-1">Ombi Lako Limepokelewa!</h4>
+                <p className="text-xs text-gray-500 mb-4 max-w-xs">
+                  Kumbukumbu ya ombi lako inachapishwa hapa chini:
+                </p>
 
-              <div>
-                <label className="text-[11px] font-bold block mb-1">Jina la Bidhaa / Kifaa:</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Mfano: Kiatu / iPhone / Laptop / Mashine"
-                  value={customItemName}
-                  onChange={(e) => setCustomItemName(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
+                <ReceiptPrinterPreview
+                  receipt={customOrderSubmittedSlip}
+                  onDownload={downloadReceipt}
+                  whatsappUrl={customOrderSubmittedSlip.whatsappUrl}
                 />
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[11px] font-bold block mb-1">Inapotoka:</label>
-                  <select
-                    value={customItemOrigin}
-                    onChange={(e) => setCustomItemOrigin(e.target.value)}
-                    className="w-full px-2 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
-                  >
-                    <option value="China / Nje ya Nchi">🇨🇳 China</option>
-                    <option value="USA">🇺🇸 USA</option>
-                    <option value="Dubai (UAE)">🇦🇪 Dubai</option>
-                    <option value="Dar es Salaam / Kariakoo">🇹🇿 Dar es Salaam</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold block mb-1">Idadi (Quantity):</label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={customItemQty}
-                    onChange={(e) => setCustomItemQty(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold block mb-1">Njia ya Usafiri Unayopendelea:</label>
-                <select
-                  value={customItemShippingMode}
-                  onChange={(e) => setCustomItemShippingMode(e.target.value)}
-                  className="w-full px-2 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
+                <button
+                  type="button"
+                  onClick={closeCustomOrderModal}
+                  className="mt-1 w-full max-w-xs bg-[#12182B] hover:bg-[#17A398] text-white text-xs font-bold px-6 py-3 rounded-xl transition-colors"
                 >
-                  <option value="Ndege / Express (Haraka)">✈️ Ndege / Express (Haraka)</option>
-                  <option value="Meli / Sea Cargo (Nafuu kwa mzigo mkubwa)">🚢 Meli / Sea Cargo</option>
-                  <option value="Kariakoo → Mkoani (Basi / Express)">🚌 Kariakoo → Mkoani</option>
-                </select>
+                  Sawa, Nimeelewa
+                </button>
               </div>
+            ) : (
+              <>
+                <p className="text-xs text-gray-500 mb-4">Chagua aina ya bidhaa/kifaa uone ada ya huduma (service fee), kisha tuma maelezo WhatsApp.</p>
 
-              <div>
-                <label className="text-[11px] font-bold block mb-1">Maelezo / Watt / Volt / Size / Rangi / Link:</label>
-                <textarea
-                  rows={3}
-                  placeholder="Weka maelezo ya bidhaa, vipimo/specs, au link yake..."
-                  value={customItemDetails}
-                  onChange={(e) => setCustomItemDetails(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[11px] font-bold block mb-1">Mkoa Wako:</label>
-                  <select
-                    value={customItemMkoa}
-                    onChange={(e) => setCustomItemMkoa(e.target.value)}
-                    className="w-full px-2 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
-                  >
-                    {MIKOA.map((m) => (
-                      <option key={m} value={m}>{m}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[11px] font-bold block mb-1">Namba ya Simu:</label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="0754XXXXXX"
-                    value={customItemPhone}
-                    onChange={(e) => setCustomItemPhone(e.target.value)}
-                    className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
-                  />
-                </div>
-              </div>
-
-              {(() => {
-                const activeTier = NIAGIZE_TIERS.find((t) => t.id === customItemTier) || NIAGIZE_TIERS[0];
-                return (
-                  <div className="bg-[#F7F3EA] border border-[#E4DFD2] rounded-xl p-3 text-xs space-y-1">
-                    <div className="flex justify-between items-center">
-                      <span className="text-gray-600">🛠️ Ada ya Huduma (Service Fee):</span>
-                      <span className="font-extrabold text-[#17A398] text-sm">{fmtTZS(activeTier.fee)}</span>
-                    </div>
-                    <p className="text-[10px] text-gray-500">
-                      Gharama ya bidhaa yenyewe na nauli ya usafiri (uzito/ujazo) itathibitishwa WhatsApp kabla ya malipo.
-                    </p>
+                <form onSubmit={handleCustomOrderSubmit} className="space-y-3">
+                  <div>
+                    <label className="text-[11px] font-bold block mb-1">Chagua Aina ya Bidhaa / Kifaa:</label>
+                    <select
+                      value={customItemTier}
+                      onChange={(e) => setCustomItemTier(e.target.value)}
+                      className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
+                    >
+                      {NIAGIZE_TIERS.map((tier) => (
+                        <option key={tier.id} value={tier.id}>
+                          {tier.label} — {fmtTZS(tier.fee)}
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                );
-              })()}
 
-              <button
-                type="submit"
-                className="w-full bg-[#25D366] hover:bg-[#1ea952] text-white text-xs font-bold py-3 rounded-xl transition-colors shadow mt-2"
-              >
-                💬 Tuma Ombi la Niagize WhatsApp
-              </button>
-            </form>
+                  <div>
+                    <label className="text-[11px] font-bold block mb-1">Jina la Bidhaa / Kifaa:</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Mfano: Kiatu / iPhone / Laptop / Mashine"
+                      value={customItemName}
+                      onChange={(e) => setCustomItemName(e.target.value)}
+                      className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] font-bold block mb-1">Inapotoka:</label>
+                      <select
+                        value={customItemOrigin}
+                        onChange={(e) => setCustomItemOrigin(e.target.value)}
+                        className="w-full px-2 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
+                      >
+                        <option value="China / Nje ya Nchi">🇨🇳 China</option>
+                        <option value="USA">🇺🇸 USA</option>
+                        <option value="Dubai (UAE)">🇦🇪 Dubai</option>
+                        <option value="Dar es Salaam / Kariakoo">🇹🇿 Dar es Salaam</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold block mb-1">Idadi (Quantity):</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={customItemQty}
+                        onChange={(e) => setCustomItemQty(e.target.value)}
+                        className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold block mb-1">Njia ya Usafiri Unayopendelea:</label>
+                    <select
+                      value={customItemShippingMode}
+                      onChange={(e) => setCustomItemShippingMode(e.target.value)}
+                      className="w-full px-2 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
+                    >
+                      <option value="Ndege / Express (Haraka)">✈️ Ndege / Express (Haraka)</option>
+                      <option value="Meli / Sea Cargo (Nafuu kwa mzigo mkubwa)">🚢 Meli / Sea Cargo</option>
+                      <option value="Kariakoo → Mkoani (Basi / Express)">🚌 Kariakoo → Mkoani</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold block mb-1">Utaratibu wa Malipo:</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {NIAGIZE_PAYMENT_OPTIONS.map((opt) => {
+                        const active = customItemPaymentMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setCustomItemPaymentMode(opt.id)}
+                            className={`p-2.5 rounded-xl border text-left transition-all ${
+                              active
+                                ? "bg-[#12182B] text-white border-[#12182B] shadow"
+                                : "bg-[#F7F3EA] text-[#12182B] border-[#E4DFD2] hover:border-[#17A398]"
+                            }`}
+                          >
+                            <p className="text-[11px] font-extrabold leading-tight">{opt.label}</p>
+                            <p className={`text-[9px] mt-1 leading-snug ${active ? "text-white/75" : "text-gray-500"}`}>
+                              {opt.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-bold block mb-1">Maelezo / Watt / Volt / Size / Rangi / Link:</label>
+                    <textarea
+                      rows={3}
+                      placeholder="Weka maelezo ya bidhaa, vipimo/specs, au link yake..."
+                      value={customItemDetails}
+                      onChange={(e) => setCustomItemDetails(e.target.value)}
+                      className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[11px] font-bold block mb-1">Mkoa Wako:</label>
+                      <select
+                        value={customItemMkoa}
+                        onChange={(e) => setCustomItemMkoa(e.target.value)}
+                        className="w-full px-2 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398] bg-white font-semibold"
+                      >
+                        {MIKOA.map((m) => (
+                          <option key={m} value={m}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold block mb-1">Namba ya Simu:</label>
+                      <input
+                        type="tel"
+                        required
+                        placeholder="0754XXXXXX"
+                        value={customItemPhone}
+                        onChange={(e) => setCustomItemPhone(e.target.value)}
+                        className="w-full px-3 py-2 border rounded-xl text-xs focus:outline-none focus:border-[#17A398]"
+                      />
+                    </div>
+                  </div>
+
+                  {(() => {
+                    const activeTier = NIAGIZE_TIERS.find((t) => t.id === customItemTier) || NIAGIZE_TIERS[0];
+                    const activePay =
+                      NIAGIZE_PAYMENT_OPTIONS.find((p) => p.id === customItemPaymentMode) || NIAGIZE_PAYMENT_OPTIONS[0];
+                    return (
+                      <div className="bg-[#F7F3EA] border border-[#E4DFD2] rounded-xl p-3 text-xs space-y-1">
+                        <div className="flex justify-between items-center">
+                          <span className="text-gray-600">🛠️ Ada ya Huduma (Service Fee):</span>
+                          <span className="font-extrabold text-[#17A398] text-sm">{fmtTZS(activeTier.fee)}</span>
+                        </div>
+                        <div className="flex justify-between items-center text-[11px]">
+                          <span className="text-gray-600">💳 Malipo:</span>
+                          <span className="font-bold text-[#12182B]">{activePay.shortLabel}</span>
+                        </div>
+                        <p className="text-[10px] text-gray-500">
+                          Gharama ya bidhaa yenyewe na nauli ya usafiri (uzito/ujazo) itathibitishwa WhatsApp kabla ya malipo.
+                        </p>
+                      </div>
+                    );
+                  })()}
+
+                  <button
+                    type="submit"
+                    className="w-full bg-[#25D366] hover:bg-[#1ea952] text-white text-xs font-bold py-3 rounded-xl transition-colors shadow mt-2"
+                  >
+                    💬 Tuma Ombi la Niagize WhatsApp
+                  </button>
+                </form>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2433,24 +2825,19 @@ export default function Home() {
               </div>
 
               {checkoutStatus === "success" ? (
-                <div className="flex flex-col items-center justify-center text-center py-16 px-4">
-                  <div className="w-16 h-16 rounded-full bg-green-100 flex items-center justify-center mb-4">
+                <div className="flex flex-col items-center justify-center text-center py-8 px-2">
+                  <div className="w-14 h-14 rounded-full bg-green-100 flex items-center justify-center mb-3">
                     <span className="text-3xl">✅</span>
                   </div>
-                  <h3 className="text-base font-bold text-[#12182B] mb-2">Ombi Lako Limepokelewa!</h3>
-                  <p className="text-xs text-gray-500 mb-6 max-w-xs leading-relaxed">
-                    Asante kwa oda yako. Timu yetu imepokea taarifa zote na utataarifiwa hivi karibuni
-                    kupitia WhatsApp / Simu kuhusu hatua zinazofuata za usafirishaji.
+                  <h3 className="text-base font-bold text-[#12182B] mb-1">Ombi Lako Limepokelewa!</h3>
+                  <p className="text-xs text-gray-500 mb-4 max-w-xs leading-relaxed">
+                    Asante kwa oda yako. Risiti yako inachapishwa hapa chini:
                   </p>
                   <div className="w-full max-w-xs space-y-2">
-                    {lastOrder && (
-                      <button
-                        onClick={() => downloadReceipt(lastOrder)}
-                        className="w-full bg-[#E8A93B] hover:bg-[#d4962d] text-[#12182B] text-xs font-bold px-6 py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
-                      >
-                        📥 Pakua Risiti
-                      </button>
-                    )}
+                    <ReceiptPrinterPreview
+                      receipt={lastOrder}
+                      onDownload={downloadReceipt}
+                    />
                     <button
                       onClick={closeCheckoutSuccess}
                       className="w-full bg-[#12182B] hover:bg-[#17A398] text-white text-xs font-bold px-6 py-3 rounded-xl transition-colors"
@@ -2554,7 +2941,48 @@ export default function Home() {
                       />
                     </div>
 
+                    <div>
+                      <label className="text-[11px] font-bold block mb-1">Chagua Utaratibu wa Malipo:</label>
+                      <div className="space-y-1.5">
+                        {CHECKOUT_PAYMENT_OPTIONS.map((opt) => {
+                          const active = checkoutPaymentMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setCheckoutPaymentMode(opt.id)}
+                              className={`w-full p-2.5 rounded-xl border text-left transition-all flex items-start justify-between gap-2 ${
+                                active
+                                  ? "bg-[#12182B] text-white border-[#12182B] shadow"
+                                  : "bg-[#F7F3EA] text-[#12182B] border-[#E4DFD2] hover:border-[#17A398]"
+                              }`}
+                            >
+                              <div>
+                                <p className="text-xs font-extrabold leading-tight">{opt.label}</p>
+                                <p className={`text-[10px] mt-0.5 leading-snug ${active ? "text-white/75" : "text-gray-500"}`}>
+                                  {opt.desc}
+                                </p>
+                              </div>
+                              <span
+                                className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center text-[9px] shrink-0 ${
+                                  active ? "border-[#E8A93B] bg-[#E8A93B] text-[#12182B] font-black" : "border-gray-300"
+                                }`}
+                              >
+                                {active ? "✓" : ""}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="pt-3 border-t border-gray-100 space-y-1.5 bg-[#F7F3EA]/70 p-3 rounded-xl">
+                      <div className="flex justify-between items-center text-xs text-gray-600">
+                        <span>💳 Malipo:</span>
+                        <span className="font-bold text-[#12182B]">
+                          {(CHECKOUT_PAYMENT_OPTIONS.find((p) => p.id === checkoutPaymentMode) || CHECKOUT_PAYMENT_OPTIONS[0]).shortLabel}
+                        </span>
+                      </div>
                       <div className="flex justify-between items-center text-xs text-gray-600">
                         <span>💰 Bei ya Bidhaa (Subtotal):</span>
                         <span className="font-bold text-[#12182B]">{fmtTZS(cartSubtotal)}</span>
